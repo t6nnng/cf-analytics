@@ -38,7 +38,58 @@ tags[Symbol.iterator] = function* () {
 }
 //Material Design 400 light
 const colorArray = ['#ff867c','#ff77a9','#df78ef','#b085f5','#8e99f3','#80d6ff','#73e8ff','#6ff9ff','#64d8cb','#98ee99','#cfff95','#ffff89','#ffff8b','#fffd61','#ffd95b','#ffa270'];
-chrome.runtime.sendMessage({todo:"appendHTML"},function(response){
+
+function generateRandPrefix(length = 6) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = new Uint8Array(length);
+  crypto.getRandomValues(bytes);
+  let rand = "";
+  for (let i = 0; i < length; i++) {
+    rand += chars[bytes[i] % chars.length];
+  }
+  return rand;
+}
+
+async function sha512Hex(text) {
+  const encoder = new TextEncoder();
+  const data = encoder.encode(text);
+  const hashBuffer = await crypto.subtle.digest("SHA-512", data);
+  const hashArray = Array.from(new Uint8Array(hashBuffer));
+  return hashArray.map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function buildUserStatusUrl(handle, apiKey, apiSecret) {
+  const baseUrl = "https://codeforces.com/api/user.status";
+  const params = { handle: String(handle) };
+
+  if (!apiKey || !apiSecret) {
+    const query = new URLSearchParams(params).toString();
+    return `${baseUrl}?${query}`;
+  }
+
+  const rand = generateRandPrefix(6);
+  const time = Math.floor(Date.now() / 1000).toString();
+  params.apiKey = apiKey;
+  params.time = time;
+
+  const sortedQuery = Object.entries(params)
+    .sort(([k1, v1], [k2, v2]) => {
+      if (k1 !== k2) return k1 < k2 ? -1 : 1;
+      if (v1 !== v2) return v1 < v2 ? -1 : 1;
+      return 0;
+    })
+    .map(([k, v]) => `${k}=${v}`)
+    .join("&");
+
+  const hashInput = `${rand}/user.status?${sortedQuery}#${apiSecret}`;
+  const hashHex = await sha512Hex(hashInput);
+  const apiSig = `${rand}${hashHex}`;
+
+  const finalQuery = new URLSearchParams({ ...params, apiSig }).toString();
+  return `${baseUrl}?${finalQuery}`;
+}
+
+chrome.runtime.sendMessage({todo:"appendHTML"}, function(response){
     $('#pageContent').append(response.htmlResponse);
 
     if (rating_min != -1 || rating_max != -1) $("#ratingLi").show();
@@ -56,25 +107,31 @@ chrome.runtime.sendMessage({todo:"appendHTML"},function(response){
     }
     if (date_min != -1) $("#dateMinSpan").text(timeToDate(date_min));
     if (date_max != -1) $("#dateMaxSpan").text(timeToDate(date_max));
-   
-    const profileId = getProfileIdFromUrl(window.location.href);
-    $.get(`https://codeforces.com/api/user.status?handle=${profileId}`,function(data){
-      if(data.status == "OK"){
-        //processdata
-        processData(data.result);
-        createProblemRatingChart();
-        createTagChart();
-      }else{
-        //response not loaded
-        console.error(data.status + ' : ' + data.comment);
-      }
-    })
+
+    chrome.storage.sync.get(["apiKey", "apiSecret"], async authData => {
+      const profileId = getProfileIdFromUrl(window.location.href);
+      const requestUrl = await buildUserStatusUrl(
+        profileId,
+        authData.apiKey,
+        authData.apiSecret
+      );
+
+      $.get(requestUrl, function (data) {
+        if (data.status == "OK") {
+          processData(data.result);
+          createProblemRatingChart();
+          createTagChart();
+        } else {
+          console.error(data.status + " : " + data.comment);
+        }
+      });
+    });
 });
 function getProfileIdFromUrl(url){
   var arr = url.split("/");
   var temp = arr.slice(-1);
   temp = temp[0].split('?',1);
-  return temp;
+  return temp[0];
 }
 function processData(resultArr){
   for(var i = resultArr.length-1;i>=0;i--){
